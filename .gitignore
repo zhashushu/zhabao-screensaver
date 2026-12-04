@@ -1,0 +1,6 @@
+android/build/
+docs/previews_v2_styled/
+*.bak-*
+.DS_Store
+__pycache__/
+*.pyc
