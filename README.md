@@ -11,7 +11,7 @@
 **把下面这句话直接复制发给你的 AI**（豆包 / WorkBuddy / Cursor / Antigravity / OpenClaw 等均可）：
 
 ```text
-请访问 https://github.com/zhashushu/zhabao-screensaver 并严格按里面的 AI_INSTALL.md 剧本执行：先问清我的安卓设备型号和家里有没有 NAS / Home Assistant，教我开启 ADB（如需），再一键帮我装好约 44KB 安装包并按屏幕尺寸自动排好版。
+请访问 https://github.com/zhashushu/zhabao-screensaver 并严格按里面的 AI_INSTALL.md 剧本执行：先问清我的安卓设备型号和家里有没有 NAS / Home Assistant，教我开启 ADB（如需），再一键帮我装好约 44KB 安装包并按屏幕尺寸自动排好版。帮我接通我所在城市的水电燃气自动更新；如果我想装 Home Assistant 玩高级功能，请帮我评估并一步步部署。
 ```
 
 > **不想折腾电脑？** 旧手机 / 普通平板直接去 [Releases](https://github.com/zhashushu/zhabao-screensaver/releases/latest) 下载 `ZhaBaoScreenSaver.apk`（仅约 44 KB）安装，打开 App 即可用同一 Wi-Fi 下手机扫码配置。
@@ -65,7 +65,7 @@
 
 - [`AI_INSTALL.md`](./AI_INSTALL.md)：面向 AI（豆包 / WorkBuddy / Cursor 等）的防呆安装剧本（内置 L1–L4 自动分流、L1 水务自动抓取与 L2+ 燃气代劳剧本）。
 - [`WATER_ADAPTERS.md`](./WATER_ADAPTERS.md)：全国城市水务免登适配表（长沙首发实测）与社区 PR 贡献规范。
-- [`docs/NAS_AND_HA_GUIDE.md`](./docs/NAS_AND_HA_GUIDE.md)：有 NAS / 有 Home Assistant 用户的专属进阶安装与实体自动发现指南。
+- [`docs/NAS_AND_HA_GUIDE.md`](./docs/NAS_AND_HA_GUIDE.md)：NAS / Home Assistant 进阶接入、HA Docker 部署模板与实体自动发现指南。
 - [`tools/nas_pusher_example.py`](./tools/nas_pusher_example.py)：零第三方依赖的 NAS 7×24 推送模板脚本（群晖 / 飞牛 / Docker 通用）。
 - [`AI_LAYOUT_GUIDE.md`](./AI_LAYOUT_GUIDE.md)：多屏幕 AI 自主 Bento 网格排版指南。
 - [`SKILL.md`](./SKILL.md)：标准 Agent Skill 定义文件（支持自动加载技能的客户端直接识别）。

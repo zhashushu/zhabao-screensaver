@@ -1,6 +1,8 @@
 # NAS 与 Home Assistant 进阶安装指引（L2 / L3 / L4 专属）
 
 > **一句话原则**：安卓屏幕上始终只装同一个 **40 KB 原生 APK**。有 NAS 或 Home Assistant 的玩家，不需要改 APK，只需按自己家里的硬件组合选下面对应路线即可 5 分钟升级成满血家庭看板。
+>
+> **第一次安装 HA**：先让 AI 按 [`AI_INSTALL.md` 的「想装 HA 玩高级功能（L3/L4）四步剧本」](../AI_INSTALL.md) 执行；本文件提供可直接复制的配置参考与排障，不重复安装决策。
 
 ---
 
@@ -96,7 +98,7 @@ ZHB_DEVICE_IP="192.168.1.50" python3 nas_pusher_example.py --once
      python3 /path/to/nas_pusher_example.py > /tmp/zhabao_push.log 2>&1 < /dev/null &
    ```
 
-> **扩展玩法**：只要复制脚本里的 `push_card(device_ip, card_id, payload)` 函数，你就可以让 AI 把 **A股自选股/持仓提醒、拓竹 3D 打印进度、Emby 刚入库电影、快递物流** 全做成独立卡片推到同一块屏幕上。
+> **扩展玩法**：只要复制脚本里的 `push_card(device_ip, port, card_id, card_payload)` 函数，你就可以让 AI 把 **A股自选股/持仓提醒、拓竹 3D 打印进度、Emby 刚入库电影、快递物流** 全做成独立卡片推到同一块屏幕上。
 
 ---
 
@@ -132,10 +134,80 @@ python3 nas_pusher_example.py --once
 
 ---
 
-## 五、常见排障速查
+## 五、新装 Home Assistant：Docker 配置参考
+
+> 本节只负责「把 HA 正确跑起来」。硬件盘点、品牌接入与屏保接通顺序见 [`AI_INSTALL.md`](../AI_INSTALL.md)。专用小主机 / 树莓派若需要完整附加组件商店，优先安装 HAOS，不使用本节 Compose。
+
+### 1. 可直接复制的 `docker-compose.yml`
+
+在 NAS 新建专用目录（示例为 `zhabao-ha`），把下面内容保存为 `docker-compose.yml`：
+
+```yaml
+services:
+  homeassistant:
+    container_name: homeassistant
+    image: ghcr.io/home-assistant/home-assistant:stable
+    network_mode: host
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - ./config:/config
+      - /etc/localtime:/etc/localtime:ro
+    restart: unless-stopped
+```
+
+- `./config:/config`：配置、数据库与自定义集成持久化在 Compose 文件旁的 `config` 目录；升级容器前备份它。
+- `network_mode: host`：让局域网设备发现使用宿主机网络。此模式下不要再写 `ports:` 端口映射。
+- `restart: unless-stopped`：配合 Docker 服务自身的开机启动，实现宿主机重启后自动恢复。
+- `TZ=Asia/Shanghai` 与 `/etc/localtime`：统一容器时区。没有 `/etc/localtime` 的特殊系统，以该系统文档为准，不创建假文件。
+
+### 2. 启动、8123 放行与验收
+
+1. 在 Compose 文件所在目录依次执行：
+   ```bash
+   mkdir -p config
+   docker compose config
+   docker compose up -d
+   docker compose ps
+   ```
+   `docker compose config` 必须先通过 YAML 校验；老系统只有 `docker-compose` 时才使用旧命令，不要混用两套容器。
+2. 在 NAS / 宿主机防火墙中仅允许家庭局域网访问 TCP `8123`。host 网络会监听 `8123`，无需也不能靠 Compose 的 `ports:` 重复映射；不要在路由器上做公网端口转发。
+3. 在路由器给 HA 主机和安卓屏幕分别绑定静态 DHCP 地址。浏览器打开 `http://192.168.1.10:8123`，首次初始化可能需要几分钟。
+4. 完成房主账号初始化后，重启一次宿主机，确认容器自动恢复且原有实体仍在。
+
+**验收标准**：`docker compose ps` 显示运行中；同一局域网可访问 8123；`config` 目录在重建容器后仍保留配置；系统时间与本地时间一致。
+
+### 3. 国内镜像加速（先区分 Docker Hub 与 GHCR）
+
+- 模板使用官方 `ghcr.io/home-assistant/home-assistant:stable`。直连可用就不要改镜像名。
+- 普通 Docker Engine 的 `registry-mirrors` 主要加速 Docker Hub，**不代表能加速 GHCR**。如果 NAS 面板提供「GHCR / 容器仓库代理」，选择可信且明确支持 `ghcr.io` 的服务，再按该服务给出的完整地址替换 `image:`；不要执行来源不明的一键脚本。
+- 若同时需要加速 Docker Hub，可在 Linux 的 `/etc/docker/daemon.json` **合并**以下键，不要覆盖已有配置：
+  ```json
+  {
+    "registry-mirrors": ["<你的DockerHub镜像加速地址>"]
+  }
+  ```
+  修改后按 NAS 厂商文档重启 Docker 服务。公共加速地址可用性会变化，应以服务方当前说明和实际 `docker pull` 结果为准。
+- 更换镜像来源后，先核对完整镜像名与 `stable` 标签，再启动；拉取失败时恢复官方 `image:` 排查，不同时改多个变量。
+
+### 4. 升级与回退
+
+1. 先备份整个 `config` 目录，再记录当前可用镜像标签。
+2. 执行 `docker compose pull && docker compose up -d`，随后检查日志与实体状态。
+3. 新版本异常时，恢复备份并使用先前确认可用的具体版本标签；不要在故障时清空 `config`。
+
+---
+
+## 六、常见排障速查
 
 | 现象 | 排查方式 | 解决办法 |
 |---|---|---|
 | NAS 推送报连接超时 | 在 NAS 执行 `curl http://<屏幕IP>:8899/api/v1/health` | 检查屏幕是否与 NAS 同网段、路由器是否开启 AP 隔离、屏幕 IP 是否已变 |
 | HA 拉取返回 `401 Unauthorized` | 检查令牌是否复制完整、有无多余换行 | 在 HA 重新生成长期令牌并用环境变量传入 |
 | 卡片变灰显示过期 | 查看推送 JSON 的 `ttl_sec` 与 NAS 定时任务周期 | 确保 `ttl_sec` 大于定时任务间隔的 3 倍（例如每 5 分钟推一次，`ttl_sec` 设为 `1800`） |
+| 容器启动报配置目录权限错误 | 查看 `docker compose logs homeassistant` 与 NAS 共享文件夹 ACL | 给容器进程授予 `config` 目录写权限；不要盲目 `chmod 777`，不要把配置放到无写权限的同步目录 |
+| HA 时间、自动化触发时间偏 8 小时 | 检查 `TZ` 与 `/etc/localtime` 挂载 | 保留 `TZ: Asia/Shanghai`；宿主机也校时并启用 NTP，然后重建容器 |
+| 米家等设备发现不到 | 检查是否误删 `network_mode: host`、是否跨 VLAN | 恢复 host 网络，让 HA 与设备处于可发现的同一局域网；不要改用 `ports:` 代替 |
+| 8123 打不开或提示端口占用 | 执行 `sudo lsof -nP -iTCP:8123 -sTCP:LISTEN` | 若被旧容器占用，先停用旧实例；若是防火墙拦截，仅放行局域网 TCP 8123 |
+| 首次启动长时间停留在初始化 | 查看 `docker compose logs -f homeassistant`，检查镜像是否已完整拉取 | 首次初始化可能需数分钟；确认磁盘空间与网络正常，耐心等待，不连续强制删容器 |
+| 找不到 HAOS 的附加组件商店 | 确认安装方式是 Home Assistant Container 还是 HAOS | Container 不含 Supervisor 附加组件商店；需要该能力时改用 HAOS，HACS 自定义集成不等于附加组件 |
