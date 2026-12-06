@@ -31,6 +31,7 @@ public final class BoardCanvasRenderer {
         int accent, textMain, textSub, textMuted;
         int trackBg;
         int okColor, warnColor, critColor;
+        int badgeBg, badgeBorder, badgeText;
         boolean chineseCorner;
     }
 
@@ -50,6 +51,9 @@ public final class BoardCanvasRenderer {
             p.okColor = Color.rgb(16, 163, 102);
             p.warnColor = Color.rgb(217, 119, 6);
             p.critColor = Color.rgb(220, 38, 38);
+            p.badgeBg = Color.rgb(254, 243, 199);
+            p.badgeBorder = Color.rgb(245, 158, 11);
+            p.badgeText = Color.rgb(180, 83, 9);
             p.chineseCorner = false;
         } else if ("oled".equals(theme)) {
             // 电视 / OLED 屏纯黑护眼防烧屏主题
@@ -66,6 +70,9 @@ public final class BoardCanvasRenderer {
             p.okColor = Color.rgb(52, 211, 153);
             p.warnColor = Color.rgb(251, 191, 36);
             p.critColor = Color.rgb(248, 113, 113);
+            p.badgeBg = Color.argb(46, 251, 191, 36);
+            p.badgeBorder = Color.argb(185, 251, 191, 36);
+            p.badgeText = Color.rgb(251, 191, 36);
             p.chineseCorner = false;
         } else {
             // 默认：door 中式暗夜主题（暖金双线框 + 回纹角）
@@ -82,6 +89,9 @@ public final class BoardCanvasRenderer {
             p.okColor = Color.rgb(74, 198, 140);
             p.warnColor = Color.rgb(236, 158, 74);
             p.critColor = Color.rgb(222, 92, 74);
+            p.badgeBg = Color.argb(52, 236, 158, 74);
+            p.badgeBorder = Color.argb(175, 236, 158, 74);
+            p.badgeText = Color.rgb(242, 186, 112);
             p.chineseCorner = true;
         }
         return p;
@@ -295,10 +305,51 @@ public final class BoardCanvasRenderer {
             float rightX = rect.right - cPad;
             String valStr = it.value == null ? "" : it.value;
             float valW = valPaint.measureText(valStr);
-            float maxLblW = Math.max(40f, rect.width() - cPad * 2f - valW - 10f);
+            boolean hasBadge = it.badge != null && !it.badge.isEmpty();
+            float badgeReserved = 0f;
+            Paint badgeTextPaint = null;
+            float badgePadX = 0f;
+            float badgeW = 0f;
+            if (hasBadge) {
+                float bSize = Math.max(9f, labelSize * 0.62f);
+                badgeTextPaint = makeTextPaint(bSize, p.badgeText, true);
+                badgePadX = bSize * 0.45f;
+                badgeW = badgeTextPaint.measureText(it.badge) + badgePadX * 2f;
+                badgeReserved = badgeW + 8f;
+            }
+            float maxLblW = Math.max(36f, rect.width() - cPad * 2f - valW - badgeReserved - 10f);
+            String drawnLbl = ellipsize(it.label, lblPaint, maxLblW);
+            canvas.drawText(drawnLbl, rect.left + cPad, textY, lblPaint);
 
-            canvas.drawText(ellipsize(it.label, lblPaint, maxLblW), rect.left + cPad, textY, lblPaint);
+            boolean badgeDrawnInline = false;
+            if (hasBadge && badgeTextPaint != null) {
+                float bLeft = rect.left + cPad + lblPaint.measureText(drawnLbl) + 7f;
+                if (bLeft + badgeW <= rightX - valW - 6f) {
+                    float bSize = badgeTextPaint.getTextSize();
+                    float bTop = textY - bSize * 1.08f;
+                    float bBot = textY + bSize * 0.24f;
+                    RectF bRect = new RectF(bLeft, bTop, bLeft + badgeW, bBot);
+                    float bRad = (bBot - bTop) * 0.45f;
+                    Paint bFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    bFill.setColor(p.badgeBg);
+                    canvas.drawRoundRect(bRect, bRad, bRad, bFill);
+                    Paint bStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    bStroke.setStyle(Paint.Style.STROKE);
+                    bStroke.setColor(p.badgeBorder);
+                    bStroke.setStrokeWidth(1.1f);
+                    canvas.drawRoundRect(bRect, bRad, bRad, bStroke);
+                    canvas.drawText(it.badge, bLeft + badgePadX, textY - bSize * 0.12f, badgeTextPaint);
+                    badgeDrawnInline = true;
+                }
+            }
             canvas.drawText(valStr, rightX, textY, valPaint);
+
+            String subDisplay = it.sub;
+            if (hasBadge && !badgeDrawnInline) {
+                subDisplay = (subDisplay == null || subDisplay.isEmpty())
+                        ? ("[" + it.badge + "]")
+                        : ("[" + it.badge + "] " + subDisplay);
+            }
 
             if ("progress".equals(it.type) && it.percent >= 0f) {
                 float barTop = textY + rowH * 0.14f;
@@ -315,14 +366,14 @@ public final class BoardCanvasRenderer {
                     canvas.drawRoundRect(new RectF(track.left, track.top, track.left + fillW, track.bottom),
                             barH / 2f, barH / 2f, barPaint);
                 }
-                if (it.sub != null && !it.sub.isEmpty() && rowH > labelSize * 2.5f) {
+                if (subDisplay != null && !subDisplay.isEmpty() && rowH > labelSize * 2.5f) {
                     Paint subP = makeTextPaint(Math.max(10f, labelSize * 0.72f), p.textMuted, false);
-                    canvas.drawText(ellipsize(it.sub, subP, rect.width() - cPad * 2f),
+                    canvas.drawText(ellipsize(subDisplay, subP, rect.width() - cPad * 2f),
                             rect.left + cPad, barTop + barH + labelSize * 0.82f, subP);
                 }
-            } else if (it.sub != null && !it.sub.isEmpty()) {
+            } else if (subDisplay != null && !subDisplay.isEmpty()) {
                 Paint subP = makeTextPaint(Math.max(10f, labelSize * 0.74f), p.textMuted, false);
-                canvas.drawText(ellipsize(it.sub, subP, rect.width() - cPad * 2f),
+                canvas.drawText(ellipsize(subDisplay, subP, rect.width() - cPad * 2f),
                         rect.left + cPad, textY + labelSize * 0.95f, subP);
             }
         }

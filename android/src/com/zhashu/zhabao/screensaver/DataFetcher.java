@@ -19,14 +19,23 @@ import java.util.Locale;
  */
 public final class DataFetcher {
 
+    private static final long WATER_REFRESH_INTERVAL_MS = 2L * 60L * 60L * 1000L;
+
     public static void refreshAll(Context ctx) {
+        refreshAll(ctx, false);
+    }
+
+    public static void refreshAll(Context ctx, boolean forceWater) {
         ConfigStore cfg = ConfigStore.get(ctx);
         DataModels.Repository repo = DataModels.Repository.get();
         repo.ensureLoaded(ctx);
 
-        // 1. 水电燃气卡片（纯本地+Webhook，秒级无网络依赖）
+        // 1. 水电燃气卡片（先秒级渲染缓存，再按需执行分城水务免登自动抓取）
         if (cfg.isModuleEnabled("utility")) {
             repo.putBuiltin(buildUtilityCard(cfg));
+            if (refreshWaterIfNeeded(ctx, cfg, forceWater)) {
+                repo.putBuiltin(buildUtilityCard(cfg));
+            }
         } else {
             repo.removeBuiltin("utility");
         }
@@ -58,11 +67,34 @@ public final class DataFetcher {
         repo.notifyChanged();
     }
 
+    private static boolean refreshWaterIfNeeded(Context ctx, ConfigStore cfg, boolean forceWater) {
+        if (!cfg.isWaterAutoActive()) return false;
+        long now = System.currentTimeMillis();
+        boolean need = forceWater || cfg.waterLastSuccessMs <= 0L || cfg.waterStale
+                || (now - cfg.waterLastSuccessMs) >= WATER_REFRESH_INTERVAL_MS;
+        if (!need) return false;
+
+        WaterFetcher.FetchResult res = WaterFetcher.fetch(cfg.waterCity, cfg.getWaterMeterNo());
+        if (res.ok) {
+            cfg.waterBalance = res.balance;
+            cfg.waterStale = false;
+            cfg.waterLastSuccessMs = System.currentTimeMillis();
+            cfg.waterLastError = "";
+            cfg.save(ctx);
+        } else {
+            // 失败降级兜底：严禁清空或归零，保留上一次有效水费余额并标记数据陈旧
+            cfg.waterStale = true;
+            cfg.waterLastError = res.error;
+            cfg.save(ctx);
+        }
+        return true;
+    }
+
     private static DataModels.Card buildUtilityCard(ConfigStore cfg) {
         DataModels.Card card = new DataModels.Card();
         card.id = "utility";
         card.title = "水电燃气余额";
-        card.subtitle = cfg.city + " · 手机扫码可随时更新";
+        card.subtitle = cfg.city + (cfg.isWaterAutoActive() ? " · 水费免登自动同步" : " · 手机扫码可随时更新");
         card.priority = 10;
         card.updatedAtMs = System.currentTimeMillis();
 
@@ -70,8 +102,34 @@ public final class DataFetcher {
 
         card.items.add(makeUtilityItem("电费", cfg.elecBalance, cfg.elecUsage, cfg.elecMonthCost, cfg.elecAutoPay, dayOfMonth));
         card.items.add(makeUtilityItem("燃气", cfg.gasBalance, cfg.gasUsage, cfg.gasMonthCost, cfg.gasAutoPay, dayOfMonth));
-        card.items.add(makeUtilityItem("水费", cfg.waterBalance, cfg.waterUsage, cfg.waterMonthCost, cfg.waterAutoPay, dayOfMonth));
+        card.items.add(makeWaterItem(cfg, dayOfMonth));
         return card;
+    }
+
+    private static DataModels.CardItem makeWaterItem(ConfigStore cfg, int dayOfMonth) {
+        if (cfg.isWaterAutoActive()) {
+            if (cfg.waterBalance < 0) {
+                String sub = cfg.waterStale ? "抓取失败，后台自动重试" : "免登自动同步中";
+                DataModels.CardItem pending = DataModels.CardItem.progress("水费", "待同步", sub, 0f, "muted");
+                if (cfg.waterStale) pending.badge = "数据陈旧";
+                return pending;
+            }
+            DataModels.CardItem item = makeUtilityItem(
+                    "水费", cfg.waterBalance, cfg.waterUsage, cfg.waterMonthCost, cfg.waterAutoPay, dayOfMonth);
+            if (cfg.waterStale) {
+                item.badge = "数据陈旧";
+            } else {
+                item.sub = (item.sub == null || item.sub.isEmpty()) ? "自动同步" : (item.sub + " · 自动");
+            }
+            return item;
+        }
+        if (cfg.waterBalance < 0) {
+            String hint = WaterFetcher.isSupportedCity(cfg.waterCity)
+                    ? "扫码填写水表户号可自动同步"
+                    : "当前城市暂不支持自动，可扫码录入或推送";
+            return DataModels.CardItem.progress("水费", "待录入", hint, 0f, "muted");
+        }
+        return makeUtilityItem("水费", cfg.waterBalance, cfg.waterUsage, cfg.waterMonthCost, cfg.waterAutoPay, dayOfMonth);
     }
 
     private static DataModels.CardItem makeUtilityItem(
@@ -250,7 +308,7 @@ public final class DataFetcher {
         conn.setConnectTimeout(timeoutMs);
         conn.setReadTimeout(timeoutMs);
         conn.setRequestMethod("GET");
-        conn.setRequestProperty("User-Agent", "ZhaBaoScreenSaver/0.1");
+        conn.setRequestProperty("User-Agent", "ZhaBaoScreenSaver/1.1.0");
         if (authHeader != null && !authHeader.isEmpty()) {
             conn.setRequestProperty("Authorization", authHeader);
         }

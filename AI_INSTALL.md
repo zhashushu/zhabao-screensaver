@@ -61,7 +61,9 @@ python3 tools/zhabaoctl.py install \
 
 ### 4.2 按用户环境档位执行分支（L2 / L3 / L4 必读 `docs/NAS_AND_HA_GUIDE.md`）
 
-- **L1（纯单机）**：直接跳第 4.3 步调排版；交付 `http://<设备IP>:8899` 扫码录入水电气（可选 iPhone 快捷指令自动推 `/api/v1/utility`）。
+- **L1（纯单机）**：直接跳第 4.3 步调排版；交付 `http://<设备IP>:8899` 手机扫码配置页：
+  1. **水费免登自动抓取（v1.1 新增）**：引导用户在配置页「水务免登自动抓取」卡片选择对应城市（目前**长沙水业**已实测免登可用，详见 `WATER_ADAPTERS.md`），输入纯数字水表户号后先点 **「测试抓取」** 确认余额正常，再点 **「保存水务配置」**。户号仅保存在设备应用私有目录，不上传第三方；若某次抓取出错，屏幕自动保留上次有效余额并显示「数据陈旧」角标。
+  2. **非适配城市 / 电费 / 燃气**：在水务城市选「其他城市（手动/推送）」，直接用配置页下方表单手动录入，或用 iPhone 快捷指令推送 `/api/v1/utility`。
 - **L2（有 NAS，无 HA）**：
   1. 提醒用户在路由器把安卓屏幕绑定**固定局域网 IP**（防重启变 IP 推丢）。
   2. 将 `tools/nas_pusher_example.py` 放到 NAS，按 `docs/NAS_AND_HA_GUIDE.md` 填好 `DEVICE_IP` 并挂定时任务（群晖计划任务 / Cron / Docker），先跑 `--once` 实测卡片上屏。
@@ -85,6 +87,31 @@ python3 tools/zhabaoctl.py install \
 ### 4.3 多屏自主排版
 
 - 读取 `AI_LAYOUT_GUIDE.md`，按第 3 步 `probe` 返回的 `resolution` 与观看距离生成 Bento `layout` JSON，执行 `python3 tools/zhabaoctl.py set-layout --device-ip <IP> --json-str '<layout>'` 1 秒生效。
+
+### 4.4 进阶可选：L2+ 燃气（如新奥燃气）NAS 侧 AI 代劳剧本
+
+> **适用范围**：仅限 **L2 / L4（有 7×24 NAS）** 用户。APK 严禁内置燃气抓包、硬编码 `appKey` 或长留会话 Token；燃气统一走「NAS 定时续期 + 推送余额到 APK」路线，实现一次配置长期免维护。
+
+AI 引导用户按以下 4 步完成代劳接入：
+1. **微信侧一次性登录获取初始会话**：引导用户在微信内打开对应燃气小程序完成一次正常登录，在用户本机受控环境下提取该账号所需的初始化参数（如 `appKey`、`token`、`contractNo` 等），**绝不在公开对话、群聊或 Git 仓库中留存明文**。
+2. **NAS 私有受控落盘（安全红线）**：在 NAS 非网盘同步目录创建仅属主可读的凭据文件（例如 `/path/to/private/.gas_cred.json`），执行 `chmod 600` 锁定权限，文件内按占位结构保存：
+   ```json
+   {
+     "appKey": "<YOUR_APP_KEY>",
+     "token": "<YOUR_INITIAL_TOKEN>",
+     "contractNo": "<YOUR_CONTRACT_NO>",
+     "unitPrice": 2.65
+   }
+   ```
+3. **NAS 定时续期 + 抓取推送**：
+   - 写一个纯 Python 3 定时脚本挂在 NAS（群晖计划任务 / Cron / systemd timer），**每小时**调用燃气网关的 `token/apply` 续期接口刷新并回写本地 `.gas_cred.json`，避免会话过期；
+   - 按需（如每 2–6 小时）查询当月气量或账户余额，若接口仅返回当月气量则按当地气价（如 `气量 × unitPrice`）估算本月气费，然后调用屏幕接口上屏：
+     ```bash
+     curl -X POST "http://<屏幕静态IP>:8899/api/v1/utility" \
+       -H "Content-Type: application/json" \
+       -d '{"type":"gas","balance":120.50,"month_usage":"24.0 方","month_cost":63.60}'
+     ```
+4. **验收与兜底**：先手动执行一次脚本确认返回 `{"ok":true}` 且看板燃气条目刷新；同时开启失败保留上次值策略，切勿把任何真实 `appKey` / `token` / 合同号写入同步夹或仓库。
 
 ---
 

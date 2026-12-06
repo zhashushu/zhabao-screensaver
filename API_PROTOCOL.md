@@ -15,13 +15,22 @@
 {
   "ok": true,
   "app": "ZhaBaoScreenSaver",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "theme": "door",
   "city": "长沙",
+  "province": "湖南",
+  "render_mode": "local",
+  "water_city": "changsha",
+  "water_auto": true,
+  "water_stale": false,
   "cards_count": 4,
   "mem_used_mb": 26
 }
 ```
+
+- `water_city`：当前水务适配器代码（如 `changsha` / `manual`）。
+- `water_auto`：是否已开启分城水务免登自动抓取。
+- `water_stale`：最近一次自动抓取是否失败（为 `true` 时看板保留上次有效水费余额，并显示「数据陈旧」角标）。
 
 ---
 
@@ -80,6 +89,7 @@
 | `ttl_sec` | 过期秒数（超时自动标灰过期） | 整数，默认 `86400` |
 | `items[].type` | 行组件类型 | `kv` / `progress` / `metric` / `alert` |
 | `items[].level` | 状态着色 | `ok`（绿）/ `warn`（橙）/ `crit`（红）/ `muted`（灰） |
+| `items[].badge` | 行标签旁的轻量状态角标（v1.1 可选） | 如 `"数据陈旧"`（自动适配三套主题） |
 
 ---
 
@@ -99,6 +109,75 @@
 
 - `type`：`electricity`（电费）/ `gas`（燃气）/ `water`（水费）。
 - 可单独只传 `balance`，看板自动按日均推算可撑天数并变色预警。
+- 推送 `water` 有效余额时会自动清除 `water_stale`（数据陈旧）状态。
+
+---
+
+## 3.5 分城水务免登自动抓取（v1.1 新增）
+
+### 查询已内置支持的水务城市
+
+`GET /api/v1/water/adapters`
+
+返回示例：
+```json
+{
+  "ok": true,
+  "adapters": [
+    {
+      "code": "changsha",
+      "name": "长沙（长沙水业 · 免登自动）",
+      "auto": true,
+      "hint": "6-20位纯数字户号（如 123456789）"
+    },
+    {
+      "code": "manual",
+      "name": "其他城市（手动/推送）",
+      "auto": false,
+      "hint": "当前城市暂不支持自动抓取，可手动填写或通过外部推送写入"
+    }
+  ]
+}
+```
+
+### 实时测试抓取（不落盘、脱敏返回）
+
+`POST /api/v1/water/test`
+
+```json
+{
+  "water_city": "changsha",
+  "water_meter_no": "123456789"
+}
+```
+
+- 若已保存户号，可省略 `water_meter_no` 直接复用本机私有户号测试。
+- 成功返回（绝不回显完整户号）：
+  ```json
+  {
+    "ok": true,
+    "city": "changsha",
+    "meter_masked": "12***89",
+    "balance": 128.45,
+    "raw_balance": 128.45,
+    "owe_amt": 0.0
+  }
+  ```
+- 失败返回友好提示（如 `户号长度需为 6-20 位纯数字` / `查无此户，请核对户号` / `网络超时，请检查联网`）。
+
+### 水务配置写入与陈旧状态字段（`GET/POST /api/v1/config`）
+
+| 字段 | 方向 | 说明 |
+|---|---|---|
+| `water_city` | 读写 | 水务城市代码：`changsha` / `manual`（其他未适配城市自动归一为 `manual`） |
+| `water_meter_no` | **仅写** | 纯数字水表户号；仅存应用私有文件 `MODE_PRIVATE`，**`GET /api/v1/config` 绝不回显明文** |
+| `water_meter_clear` | 仅写 | 传 `true` 可主动清除已保存户号 |
+| `water_meter_configured` | 只读 | 布尔值，表示本机是否已保存户号 |
+| `water_meter_masked` | 只读 | 脱敏展示前 2 后 2 位（如 `12***89`） |
+| `water_auto_supported` / `water_auto_active` | 只读 | 当前城市是否支持自动抓取 / 自动抓取是否已激活 |
+| `water_stale` | 只读 | 布尔值；自动抓取失败降级时为 `true`，看板保留上次有效水费余额并挂「数据陈旧」角标，恢复成功后自动清零 |
+| `water_last_success_ms` | 只读 | 最近一次成功同步时间戳（毫秒） |
+| `water_last_error` | 只读 | 最近一次失败原因摘要（已脱敏，成功后自动清空） |
 
 ---
 

@@ -29,6 +29,7 @@ public final class DataModels {
         public String sub = "";
         public float percent = -1f;     // 0..100 for progress
         public String level = "ok";     // ok | warn | crit | muted
+        public String badge = "";       // 可选轻量状态角标，如「数据陈旧」
 
         public CardItem() {}
 
@@ -71,6 +72,7 @@ public final class DataModels {
                 if (sub != null && !sub.isEmpty()) o.put("sub", sub);
                 if (percent >= 0) o.put("percent", percent);
                 o.put("level", level);
+                if (badge != null && !badge.isEmpty()) o.put("badge", badge);
             } catch (Throwable ignored) {}
             return o;
         }
@@ -83,6 +85,7 @@ public final class DataModels {
             it.sub = o.optString("sub", "");
             it.percent = (float) o.optDouble("percent", -1.0);
             it.level = o.optString("level", "ok");
+            it.badge = o.optString("badge", "");
             return it;
         }
     }

@@ -20,6 +20,7 @@ import java.util.Set;
  */
 public final class ConfigStore {
     private static final String CONFIG_FILE = "zhabao_config.json";
+    private static final String WATER_SECRET_FILE = "zhabao_water_secret.dat";
     private static final Object LOCK = new Object();
 
     public String theme = "door";              // door(中式暗夜) | light(现代白板) | oled(电视纯黑防烧屏)
@@ -54,6 +55,13 @@ public final class ConfigStore {
     public double waterMonthCost = 0;
     public boolean waterAutoPay = false;
 
+    // 分城水务免登自动抓取（户号单独落应用私有文件 MODE_PRIVATE，绝不写入公开导出或日志）
+    public String waterCity = WaterFetcher.CITY_MANUAL;
+    private String waterMeterNo = "";
+    public boolean waterStale = false;
+    public long waterLastSuccessMs = 0L;
+    public String waterLastError = "";
+
     // Home Assistant 可选直连
     public boolean haEnabled = false;
     public String haUrl = "";
@@ -74,19 +82,67 @@ public final class ConfigStore {
     public static ConfigStore load(Context ctx) {
         ConfigStore cfg = new ConfigStore();
         File f = new File(ctx.getFilesDir(), CONFIG_FILE);
-        if (!f.exists()) {
-            return cfg;
+        if (f.exists()) {
+            try (FileInputStream fis = new FileInputStream(f)) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+                JSONObject obj = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+                cfg.applyJson(obj);
+            } catch (Throwable ignored) {
+            }
         }
-        try (FileInputStream fis = new FileInputStream(f)) {
+        cfg.loadWaterSecret(ctx);
+        return cfg;
+    }
+
+    private void loadWaterSecret(Context ctx) {
+        try (FileInputStream fis = ctx.getApplicationContext().openFileInput(WATER_SECRET_FILE)) {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
+            byte[] buf = new byte[256];
             int n;
             while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
-            JSONObject obj = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
-            cfg.applyJson(obj);
+            String s = new String(bos.toByteArray(), StandardCharsets.UTF_8).trim();
+            if (!s.isEmpty() && !s.contains("*")) {
+                waterMeterNo = s;
+            }
         } catch (Throwable ignored) {
         }
-        return cfg;
+    }
+
+    private void saveWaterSecret(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        try {
+            if (waterMeterNo == null || waterMeterNo.isEmpty()) {
+                app.deleteFile(WATER_SECRET_FILE);
+            } else {
+                try (FileOutputStream fos = app.openFileOutput(WATER_SECRET_FILE, Context.MODE_PRIVATE)) {
+                    fos.write(waterMeterNo.getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public synchronized String getWaterMeterNo() {
+        return waterMeterNo == null ? "" : waterMeterNo;
+    }
+
+    public synchronized String getWaterMeterMasked() {
+        return WaterFetcher.maskMeterNo(waterMeterNo);
+    }
+
+    public synchronized boolean isWaterAutoActive() {
+        return WaterFetcher.isSupportedCity(waterCity) && waterMeterNo != null && !waterMeterNo.isEmpty();
+    }
+
+    public synchronized void setWaterMeterNo(String meter) {
+        String s = meter == null ? "" : meter.trim();
+        if (!s.contains("*")) {
+            waterMeterNo = s;
+        }
     }
 
     public synchronized void save(Context ctx) {
@@ -102,6 +158,7 @@ public final class ConfigStore {
             }
         } catch (Throwable ignored) {
         }
+        saveWaterSecret(ctx);
     }
 
     public synchronized void applyJson(JSONObject obj) {
@@ -159,10 +216,37 @@ public final class ConfigStore {
         if (obj.has("gas_month_cost")) gasMonthCost = obj.optDouble("gas_month_cost", gasMonthCost);
         if (obj.has("gas_auto_pay")) gasAutoPay = obj.optBoolean("gas_auto_pay", gasAutoPay);
 
-        if (obj.has("water_balance")) waterBalance = obj.optDouble("water_balance", waterBalance);
+        if (obj.has("water_balance")) {
+            waterBalance = obj.optDouble("water_balance", waterBalance);
+            if (!isWaterAutoActive() && waterBalance >= 0) {
+                waterStale = false;
+                waterLastError = "";
+            }
+        }
         if (obj.has("water_usage")) waterUsage = obj.optString("water_usage", waterUsage);
         if (obj.has("water_month_cost")) waterMonthCost = obj.optDouble("water_month_cost", waterMonthCost);
         if (obj.has("water_auto_pay")) waterAutoPay = obj.optBoolean("water_auto_pay", waterAutoPay);
+        if (obj.has("water_city")) {
+            String nextCity = WaterFetcher.normalizeCityCode(obj.optString("water_city", WaterFetcher.CITY_MANUAL));
+            if (!nextCity.equals(waterCity)) {
+                waterCity = nextCity;
+                waterStale = false;
+                waterLastError = "";
+            }
+        }
+        if (obj.optBoolean("water_meter_clear", false)) {
+            waterMeterNo = "";
+            waterStale = false;
+            waterLastError = "";
+        } else if (obj.has("water_meter_no")) {
+            String rawMeter = obj.optString("water_meter_no", "").trim();
+            if (!rawMeter.isEmpty() && !rawMeter.contains("*")) {
+                waterMeterNo = rawMeter;
+            }
+        }
+        if (obj.has("water_stale")) waterStale = obj.optBoolean("water_stale", waterStale);
+        if (obj.has("water_last_success_ms")) waterLastSuccessMs = obj.optLong("water_last_success_ms", waterLastSuccessMs);
+        if (obj.has("water_last_error")) waterLastError = obj.optString("water_last_error", waterLastError);
 
         if (obj.has("ha_enabled")) haEnabled = obj.optBoolean("ha_enabled", haEnabled);
         if (obj.has("ha_url")) haUrl = obj.optString("ha_url", haUrl).trim();
@@ -216,6 +300,14 @@ public final class ConfigStore {
             obj.put("water_usage", waterUsage);
             obj.put("water_month_cost", waterMonthCost);
             obj.put("water_auto_pay", waterAutoPay);
+            obj.put("water_city", waterCity);
+            obj.put("water_auto_supported", WaterFetcher.isSupportedCity(waterCity));
+            obj.put("water_auto_active", isWaterAutoActive());
+            obj.put("water_meter_configured", !getWaterMeterNo().isEmpty());
+            obj.put("water_meter_masked", getWaterMeterMasked());
+            obj.put("water_stale", waterStale);
+            obj.put("water_last_success_ms", waterLastSuccessMs);
+            obj.put("water_last_error", waterLastError);
 
             obj.put("ha_enabled", haEnabled);
             obj.put("ha_url", haUrl);

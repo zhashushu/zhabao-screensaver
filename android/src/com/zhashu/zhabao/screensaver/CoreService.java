@@ -44,7 +44,16 @@ public final class CoreService extends Service {
             @Override
             public void run() {
                 try {
-                    DataFetcher.refreshAll(CoreService.this);
+                    DataFetcher.refreshAll(CoreService.this, false);
+                } catch (Throwable ignored) {}
+            }
+        };
+
+        final Runnable forceRefreshJob = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    DataFetcher.refreshAll(CoreService.this, true);
                 } catch (Throwable ignored) {}
             }
         };
@@ -52,7 +61,7 @@ public final class CoreService extends Service {
         httpServer = new LocalHttpServer(this, cfg.httpPort, new Runnable() {
             @Override
             public void run() {
-                scheduler.execute(refreshJob);
+                scheduler.execute(forceRefreshJob);
             }
         });
         httpServer.start();
@@ -67,7 +76,7 @@ public final class CoreService extends Service {
             scheduler.execute(new Runnable() {
                 @Override
                 public void run() {
-                    DataFetcher.refreshAll(CoreService.this);
+                    DataFetcher.refreshAll(CoreService.this, true);
                 }
             });
         }

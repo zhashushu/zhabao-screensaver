@@ -11,18 +11,18 @@
 **把下面这句话直接复制发给你的 AI**（豆包 / WorkBuddy / Cursor / Antigravity / OpenClaw 等均可）：
 
 ```text
-请访问 https://github.com/zhashushu/zhabao-screensaver 并严格按里面的 AI_INSTALL.md 剧本执行：先问清我的安卓设备型号和家里有没有 NAS / Home Assistant，教我开启 ADB（如需），再一键帮我装好 40KB 安装包并按屏幕尺寸自动排好版。
+请访问 https://github.com/zhashushu/zhabao-screensaver 并严格按里面的 AI_INSTALL.md 剧本执行：先问清我的安卓设备型号和家里有没有 NAS / Home Assistant，教我开启 ADB（如需），再一键帮我装好约 44KB 安装包并按屏幕尺寸自动排好版。
 ```
 
-> **不想折腾电脑？** 旧手机 / 普通平板直接去 [Releases](https://github.com/zhashushu/zhabao-screensaver/releases/latest) 下载 `ZhaBaoScreenSaver.apk`（仅 40 KB）安装，打开 App 即可用同一 Wi-Fi 下手机扫码配置。
+> **不想折腾电脑？** 旧手机 / 普通平板直接去 [Releases](https://github.com/zhashushu/zhabao-screensaver/releases/latest) 下载 `ZhaBaoScreenSaver.apk`（仅约 44 KB）安装，打开 App 即可用同一 Wi-Fi 下手机扫码配置。
 
 ---
 
-## 🧭 四种家庭环境怎么装？（对号入座，全员共用同一 40KB APK）
+## 🧭 四种家庭环境怎么装？（对号入座，全员共用同一 ~44KB APK）
 
 | 你的环境 | 推荐路线 | 装完能显示什么 | 详细指引 |
 |---|---|---|---|
-| **L1 · 没 NAS 也没 HA（纯单机）** | 屏幕单机运行 + 手机扫码录入 | 油价、金价、天气、水电燃气余额与剩余天数（支持 iPhone 快捷指令自动同步） | [`AI_INSTALL.md`](./AI_INSTALL.md) |
+| **L1 · 没 NAS 也没 HA（纯单机）** | 屏幕单机运行 + 手机扫码配网 | 油价、金价、天气、水电燃气余额与剩余天数（**v1.1 支持分城水务免登自动抓取，长沙首发实测**；其余城市支持手动/快捷指令写入） | [`AI_INSTALL.md`](./AI_INSTALL.md) |
 | **L2 · 有 NAS，没 HA** | 屏幕 APK + NAS 跑零依赖推送脚本 | L1 全部 + NAS 负载/磁盘/自定义脚本卡片（股票、影视、快递、3D 打印等） | [`NAS_AND_HA_GUIDE.md`](./docs/NAS_AND_HA_GUIDE.md) |
 | **L3 · 有 HA，没 NAS** | 屏幕 APK 原生直连 HA API | L1 全部 + 全屋耗材、空净滤芯、门锁/传感器低电量（AI 自动扫描实体，免手抄） | [`NAS_AND_HA_GUIDE.md`](./docs/NAS_AND_HA_GUIDE.md) |
 | **L4 · NAS + HA 双全（满血版）** | HA 供全屋数据 + NAS 聚合或高定整屏渲染 | 多卡片聚合推送，或切换 `remote_image` 模式由 NAS 每 30 秒渲染高定整屏 PNG 上屏 | [`NAS_AND_HA_GUIDE.md`](./docs/NAS_AND_HA_GUIDE.md) |
@@ -31,11 +31,12 @@
 
 ## 核心亮点
 
-- **极致轻量化**：纯原生 Android Java（0 WebView、0 跨端框架），APK 仅 **40 KB**，常驻内存 **25–35 MB**，**1 GB 内存老门禁也能丝滑单机跑**。
+- **极致轻量化**：纯原生 Android Java（0 WebView、0 跨端框架、0 第三方库），v1.1 APK 仅 **44.5 KB**（45,545 B），常驻内存 **25–35 MB**，**1 GB 内存老门禁也能丝滑单机跑**。
+- **v1.1 分城水务免登自动抓取**：手机扫码配置页（`:8899`）选择水务城市并填户号、点击「测试抓取」即可开启自动读数（**长沙水业首发实测，免登录永不过期**）；户号仅落应用私有目录不上传；抓取出错自动保留上次有效余额并显示轻量「数据陈旧」角标，绝不空白或归零。其他城市继续支持手动/外部推送，欢迎查看 [`WATER_ADAPTERS.md`](./WATER_ADAPTERS.md) 提交 PR 适配。
 - **零 NAS / 零 HA 开箱即用**：内置全国省市油价、上海金价、实时天气、水电燃气余额与剩余天数预警；自带手机扫码配置页，无需电脑、无需 Docker。
 - **AI 自主多屏排版**：内置声明式 Bento 网格引擎，AI 读取 [`AI_LAYOUT_GUIDE.md`](./AI_LAYOUT_GUIDE.md) 即可按电视 / 平板 / 带鱼门禁 / 方屏 / 旧手机自由排布与调字号；内置「中式暗夜 / 现代白板 / OLED 纯黑防烧屏」三套主题。
 - **专为 AI 安装设计（For AI）**：普通人不用敲命令，AI 会自动问清你的设备型号、上网搜开启 ADB 方法手把手教你打开，并一键完成安装与验收。
-- **开放卡片协议**：预留标准 HTTP JSON 推送接口与 Home Assistant 直连，有 NAS / HA 的玩家让 AI 一句话就能把任意数据推上屏。
+- **开放卡片协议**：预留标准 HTTP JSON 推送接口与 Home Assistant 直连，有 NAS / HA 的玩家让 AI 一句话就能把燃气自动续期、股票、快递、耗材等任意数据推上屏。
 
 ---
 
@@ -62,7 +63,8 @@
 
 ## 核心文档导航
 
-- [`AI_INSTALL.md`](./AI_INSTALL.md)：面向 AI（豆包 / WorkBuddy / Cursor 等）的防呆安装剧本（内置 L1–L4 自动分流）。
+- [`AI_INSTALL.md`](./AI_INSTALL.md)：面向 AI（豆包 / WorkBuddy / Cursor 等）的防呆安装剧本（内置 L1–L4 自动分流、L1 水务自动抓取与 L2+ 燃气代劳剧本）。
+- [`WATER_ADAPTERS.md`](./WATER_ADAPTERS.md)：全国城市水务免登适配表（长沙首发实测）与社区 PR 贡献规范。
 - [`docs/NAS_AND_HA_GUIDE.md`](./docs/NAS_AND_HA_GUIDE.md)：有 NAS / 有 Home Assistant 用户的专属进阶安装与实体自动发现指南。
 - [`tools/nas_pusher_example.py`](./tools/nas_pusher_example.py)：零第三方依赖的 NAS 7×24 推送模板脚本（群晖 / 飞牛 / Docker 通用）。
 - [`AI_LAYOUT_GUIDE.md`](./AI_LAYOUT_GUIDE.md)：多屏幕 AI 自主 Bento 网格排版指南。
