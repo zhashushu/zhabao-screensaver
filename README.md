@@ -16,6 +16,19 @@
 
 > **不想折腾电脑？** 旧手机 / 普通平板直接去 [Releases](https://github.com/zhashushu/zhabao-screensaver/releases/latest) 下载 `ZhaBaoScreenSaver.apk`（仅约 44 KB）安装，打开 App 即可用同一 Wi-Fi 下手机扫码配置。
 
+<details>
+<summary><strong>📤 想分享给朋友 / 群友？直接复制这段</strong></summary>
+
+```text
+把吃灰旧手机 / 平板 / 门禁 / 电视改成家庭信息屏的小工具开源了（45KB 免费无广告）：
+GitHub：https://github.com/zhashushu/zhabao-screensaver
+
+不会折腾直接把下面这句发给你的 AI（豆包 / Kimi / DeepSeek / Cursor / OpenClaw 都行）：
+“帮我按 GitHub 仓库 zhashushu/zhabao-screensaver 里的 AI_INSTALL.md，把我家旧手机/平板/门禁改成家庭信息屏保，并帮我接通本地水电燃气自动更新。”
+```
+
+</details>
+
 ---
 
 ## 🧭 四种家庭环境怎么装？（对号入座，全员共用同一 ~44KB APK）
