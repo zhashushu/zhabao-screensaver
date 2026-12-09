@@ -211,3 +211,4 @@ services:
 | 8123 打不开或提示端口占用 | 执行 `sudo lsof -nP -iTCP:8123 -sTCP:LISTEN` | 若被旧容器占用，先停用旧实例；若是防火墙拦截，仅放行局域网 TCP 8123 |
 | 首次启动长时间停留在初始化 | 查看 `docker compose logs -f homeassistant`，检查镜像是否已完整拉取 | 首次初始化可能需数分钟；确认磁盘空间与网络正常，耐心等待，不连续强制删容器 |
 | 找不到 HAOS 的附加组件商店 | 确认安装方式是 Home Assistant Container 还是 HAOS | Container 不含 Supervisor 附加组件商店；需要该能力时改用 HAOS，HACS 自定义集成不等于附加组件 |
+| 新奥燃气 NAS 自动续期约 18 小时后突然报 `-20101` 失效 | 检查是否设成整 1 小时调度、是否 `crontab` 与 `systemd timer` 双跑、近期是否在微信重登小程序 | 18h 寿命 + 末尾 1h 窗遇整点调度会触发周期共振；改唯一一条 `*/25 * * * *`、加 `fcntl.flock` 排他锁、`code=301` 临界窗口（≤5 分钟）原地等待补续及 3 次短退避重试，平时少在微信重登小程序防顶号（完整骨架见 [`AI_INSTALL.md` B2 燃气](../AI_INSTALL.md#b2燃气)） |

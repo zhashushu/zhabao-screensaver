@@ -189,21 +189,111 @@ python3 tools/zhabaoctl.py install \
         "unitPrice": 2.65
       }
       ```
-   3. NAS 定时脚本复用对应服务商成熟开源方案的续期逻辑。只有已核实方案明确提供 `token/apply` 时才沿用该接口，不把它当全国通用路径；续期后回写私有文件。余额每 6–12 小时查询一次，成功后推送 `POST /api/v1/utility`：
+   3. NAS 定时脚本复用对应服务商成熟开源方案的续期逻辑。只有已核实方案明确提供 `token/apply` 时才沿用该接口，不把它当全国通用路径；续期后必须原子回写私有文件。无窄续期窗限制的服务商可每 6–12 小时查一次；**新奥燃气等带「固定寿命 + 末尾窄续期窗」的服务商，严禁套用 6–12 小时或整 1 小时调度，必须按下方 4 项硬加固落地**。成功后推送 `POST /api/v1/utility`：
       ```bash
       curl -X POST "http://<屏幕IP>:8899/api/v1/utility" \
         -H "Content-Type: application/json" \
         -d '{"type":"gas","balance":120.50,"month_usage":"24.0 方","month_cost":63.60}'
       ```
       若只能取得当月气量，可按用户确认的当地气价估算本月费用，并明确标记为估算；不能把估算值当账户实时余额。
-   4. 先手动运行一次再挂计划任务。续期、查询或推送任一环节失败，都保留屏幕上次值并记录不含凭据的错误摘要。
+   4. **新奥燃气 `token/apply` 防 18h 周期共振 4 项硬加固（AI 写 NAS 脚本必照抄，防 `-20101` 突然失效）**：
+      - **根因警示**：新奥小程序 token 寿命精确 **18.000h**，服务端 `token/apply` 仅在到期前最后 **1.000h**（`currentTokenTtl <= 3600000ms`）才允许换票，其余时间均返回 `code=301` 拒绝换票。一旦把 cron 设成整 1 小时（如 `0 * * * *`），就会触发「**18h : 1h : 1h 整数倍周期共振**」——哪怕首次换票比整点晚了几十毫秒，此后每一轮检查都会卡在窗口外几秒/几毫秒，整轮踏空直到 token 过期报 **`-20101`** 彻底失效；设成 6–12 小时则更容易直接跨过 1 小时窗口。
+      - **加固 1（打破周期共振 + 严禁双调度）**：同一脚本在 NAS 上**只能保留唯一一条定时调度**（严禁 `crontab` 与 `systemd timer` / 群晖计划任务并存），周期统一设为 **每 25 分钟（`*/25 * * * *`）**，确保任意 1 小时续期窗至少稳定命中 2 次。
+      - **加固 2（排他文件锁 + 原子回写）**：脚本入口必须加 `fcntl.flock(LOCK_EX | LOCK_NB)` 非阻塞排他锁（如 `/tmp/gas_fetch.lock`），遇上一次尚未退出或误触发并发直接跳过，防并发撞车覆盖 `.gas_token` / `.gas_cred.json`；写入新 token 时一律先写 `.tmp`、`chmod 600` 再 `os.replace` 原子替换。
+      - **加固 3（`code=301` 临界窗口原地补续）**：当 `token/apply` 返回 `code=301` 且 `3600000 < currentTokenTtl <= 3900000`（距进入 1 小时窗口 ≤5 分钟）时，原地 `time.sleep((currentTokenTtl - 3600000) / 1000.0 + 3.0)` 跨过窗口边界后立即重试一次 `token/apply`。
+      - **加固 4（网络短退避重试 + 防微信顶号提示）**：对瞬时网络异常、超时或无 JSON 体的 HTTP 5xx 增加 **3 次短退避重试（`2s / 5s / 10s`）**（收到明确业务 JSON 时直接返回，不盲目重试）；同时必须明确提醒用户：**平时看燃气余额直接看屏保或 HA，尽量少在微信里反复重新登录新奥小程序**，避免服务端顶掉 NAS 正在滚动续期的旧会话。
+      - **标准库加固骨架参考**（脱敏示意，供 AI 嵌入对应服务商续期脚本，不含任何私有盐值与个人凭据）：
+        ```python
+        import fcntl, json, os, time, urllib.error, urllib.parse, urllib.request
+
+        LOCK_FILE = "/tmp/gas_fetch.lock"
+        RENEW_WINDOW_MS = 3600000
+        RENEW_WAIT_MAX_MS = 3900000
+        RETRY_BACKOFF = (2, 5, 10)  # 瞬时网络 / 超时 / 无 JSON 体 5xx 短退避
+
+        def call_apply_with_retry(apply_url: str, token: str, headers: dict):
+            url = apply_url + "?" + urllib.parse.urlencode({"env": "2", "token": token})
+            req = urllib.request.Request(url, headers=headers)
+            for attempt in range(1 + len(RETRY_BACKOFF)):
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as r:
+                        return json.load(r), None
+                except urllib.error.HTTPError as e:
+                    try:
+                        return json.loads(e.read()), None  # 有业务 JSON 则直接交给上层判断
+                    except Exception:
+                        if e.code >= 500 and attempt < len(RETRY_BACKOFF):
+                            time.sleep(RETRY_BACKOFF[attempt])
+                            continue
+                        return None, f"HTTP {e.code}"
+                except Exception as e:
+                    if attempt < len(RETRY_BACKOFF):
+                        time.sleep(RETRY_BACKOFF[attempt])
+                        continue
+                    return None, f"网络错误 {type(e).__name__}"
+            return None, "重试耗尽"
+
+        def parse_apply(res: dict):
+            code = str(res.get("resultCode"))
+            data = res.get("data")
+            if isinstance(data, list):
+                data = data[0] if data and isinstance(data[0], dict) else {}
+            data = data if isinstance(data, dict) else {}
+            raw_ttl = data.get("currentTokenTtl")
+            if raw_ttl is None:
+                raw_ttl = data.get("newTokenTtl") or data.get("tokenTtl")
+            try:
+                cur_ttl_ms = float(raw_ttl) if raw_ttl is not None else None
+            except (TypeError, ValueError):
+                cur_ttl_ms = None
+            return code, cur_ttl_ms, data.get("newToken") or data.get("token")
+
+        def save_cred_atomic(cred_path: str, cred: dict):
+            tmp = cred_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cred, f, ensure_ascii=False)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, cred_path)
+
+        def renew_with_window_guard(cred_path: str, apply_url: str, headers: dict):
+            with open(cred_path, encoding="utf-8") as f:
+                cred = json.load(f)
+            res, err = call_apply_with_retry(apply_url, cred["token"], headers)
+            if err:
+                return False, err
+            code, cur_ttl_ms, new_tok = parse_apply(res)
+            # 距 1 小时续期窗 <=5 分钟时，原地等待跨过边界再立即补续一次
+            if code == "301" and cur_ttl_ms is not None and RENEW_WINDOW_MS < cur_ttl_ms <= RENEW_WAIT_MAX_MS:
+                time.sleep((cur_ttl_ms - RENEW_WINDOW_MS) / 1000.0 + 3.0)
+                res, err = call_apply_with_retry(apply_url, cred["token"], headers)
+                if err:
+                    return False, err
+                code, cur_ttl_ms, new_tok = parse_apply(res)
+            if code == "200" and new_tok:
+                cred["token"] = str(new_tok)
+                save_cred_atomic(cred_path, cred)
+                return True, "续期成功"
+            return (code in ("200", "301")), f"code={code}"
+
+        def run_locked(fn):
+            with open(LOCK_FILE, "a+", encoding="utf-8") as fp:
+                try:
+                    fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return 0  # 已有实例在跑，直接跳过防覆盖凭据
+                try:
+                    return fn()
+                finally:
+                    fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+        ```
+   5. 先手动运行一次再挂唯一一条计划任务（如 `*/25 * * * *`）。续期、查询或推送任一环节失败，都保留屏幕上次值并记录不含凭据的错误摘要。
 4. **纯手机党兜底**：用快捷指令 / 安卓自动化读取用户主动分享的账单，或弹出输入框录入后 POST：
    ```json
    {"type": "gas", "balance": 80.00}
    ```
 
-- **验收标准**：先确认是物联网远传表；NAS 方案重启后凭据文件仍仅属主可读，续期与查询各成功一次，屏幕余额与官方账单一致。
-- **失败怎么办**：IC 卡表立即劝退线上查询；物联网表若登录失效，只重新走官方登录与续期，不高频重试；接口无余额字段时改推用量或手动录入，不编造余额。
+- **验收标准**：先确认是物联网远传表；NAS 方案重启后凭据文件仍仅属主可读（`600`），仅存在唯一一条定时任务（`crontab` 与 `systemd timer` 无重复），并发排他锁生效，续期与查询各成功一次，屏幕余额与官方账单一致。
+- **失败怎么办**：IC 卡表立即劝退线上查询；物联网表若突然报 `-20101` 登录失效，先按 4 项硬加固核查是否踩中「整 1h 周期共振」「双调度并发写坏凭据」或「微信反复重登小程序顶号」，修复后再重新走一次官方登录与初始凭据更新，严禁高频死循环重试；接口无余额字段时改推用量或手动录入，不编造余额。
 
 ### 4.6 板块 C：想装 HA 玩高级功能（L3/L4）四步剧本
 
