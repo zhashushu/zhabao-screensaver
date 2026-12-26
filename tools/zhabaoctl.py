@@ -7,13 +7,17 @@
 """
 
 import argparse
+import concurrent.futures
 import json
 import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -56,6 +60,417 @@ def ensure_adb_connected(adb_bin: str, target: str) -> tuple:
     if rc != 0 or "device" not in out:
         return False, t, (out or err or "device not online")
     return True, t, "online"
+
+
+def find_adb() -> str:
+    """查找 adb：优先 PATH，再补查各平台常见安装位置。"""
+    found = shutil.which("adb")
+    if found:
+        return found
+    home = Path.home()
+    system = platform.system()
+    if system == "Darwin":
+        candidates = [
+            "/opt/homebrew/bin/adb",
+            "/usr/local/bin/adb",
+            str(home / "Library" / "Android" / "sdk" / "platform-tools" / "adb"),
+        ]
+    elif system == "Windows":
+        local = os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local"))
+        candidates = [
+            r"C:\platform-tools\adb.exe",
+            str(Path(local) / "Android" / "Sdk" / "platform-tools" / "adb.exe"),
+        ]
+    else:
+        candidates = [
+            "/usr/bin/adb",
+            "/usr/local/bin/adb",
+            str(home / "Android" / "Sdk" / "platform-tools" / "adb"),
+        ]
+    for c in candidates:
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return ""
+
+
+def adb_install_command(system: str) -> str:
+    if system == "Darwin":
+        return "brew install android-platform-tools"
+    if system == "Windows":
+        return "winget install Google.PlatformTools"
+    return "sudo apt install adb"
+
+
+def _normalize_devices(devices: list) -> list:
+    for d in devices:
+        state = d.get("state", "")
+        if state == "device":
+            d["usable"] = True
+            d["status"] = "可直接使用"
+            d["hint"] = ""
+        elif state == "unauthorized":
+            d["usable"] = False
+            d["status"] = "未授权"
+            d["hint"] = "请查看设备屏幕，在「允许 USB 调试吗？」弹窗勾选「始终允许」并点击允许，然后重跑 discover。"
+        elif state == "offline":
+            d["usable"] = False
+            d["status"] = "离线"
+            d["hint"] = "设备处于离线状态，请重新插拔 USB 或重新执行 adb connect <目标> 后重试。"
+        elif state == "no" and "permissions" in d.get("details", ""):
+            d["usable"] = False
+            d["status"] = "无权限"
+            d["hint"] = "Linux 请配置 udev 规则或使用 sudo；Windows 请安装厂商 USB 驱动。"
+        else:
+            d["usable"] = False
+            d["status"] = state or "未知状态"
+            d["hint"] = f"设备当前状态为 {state or 'unknown'}，请按 docs/DEVICE_CONNECT_GUIDE.md 第 3 步排查。"
+    return devices
+
+
+def _adb_list_devices(adb_bin: str) -> tuple:
+    rc, out, err = run_cmd([adb_bin, "devices", "-l"], timeout=8)
+    if rc != 0 and not out:
+        return [], (err or "adb devices 执行失败")
+    devices = []
+    for line in out.splitlines():
+        s = line.strip()
+        if not s or s.startswith("List of devices") or s.startswith("*"):
+            continue
+        parts = s.split()
+        if len(parts) < 2:
+            continue
+        serial, state = parts[0], parts[1]
+        # `no permissions` 会被拆成两个 token，这里还原状态
+        if state == "no" and len(parts) >= 3 and parts[2] == "permissions":
+            state, details = "no permissions", " ".join(parts[3:])
+        else:
+            details = " ".join(parts[2:])
+        devices.append({"serial": serial, "state": state, "details": details})
+    return _normalize_devices(devices), ""
+
+
+def _is_rfc1918(ip: str) -> bool:
+    parts = ip.split(".")
+    if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+        return False
+    a, b = int(parts[0]), int(parts[1])
+    return a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+
+
+def _get_lan_subnets() -> tuple:
+    """返回 (本机局域网 IP 列表, 同网段 /24 前缀列表)，只收 RFC1918 私网地址。"""
+    system = platform.system()
+    own_ips = []
+    if system == "Linux":
+        rc, out, _ = run_cmd(["ip", "-4", "-o", "addr", "show"], timeout=4)
+        skip_ifaces = ("lo", "docker", "br-", "veth", "wg", "tun", "tailscale", "virbr")
+        if rc == 0 and out:
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) < 2:
+                    continue
+                iface = parts[1].rstrip(":")
+                if iface.startswith(skip_ifaces):
+                    continue
+                m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/", line)
+                if m and _is_rfc1918(m.group(1)):
+                    own_ips.append(m.group(1))
+        else:
+            rc, out, _ = run_cmd(["ifconfig"], timeout=4)
+            own_ips.extend(_parse_ifconfig_ips(out))
+    elif system == "Windows":
+        rc, out, _ = run_cmd(["ipconfig"], timeout=4)
+        for m in re.finditer(r"(\d{1,3}(?:\.\d{1,3}){3})", out):
+            ip = m.group(1)
+            if _is_rfc1918(ip):
+                own_ips.append(ip)
+    else:
+        rc, out, _ = run_cmd(["ifconfig"], timeout=4)
+        own_ips.extend(_parse_ifconfig_ips(out))
+    own_ips = sorted(set(own_ips))
+    subnets = sorted({".".join(ip.split(".")[:3]) + ".0/24" for ip in own_ips})
+    return own_ips, subnets
+
+
+def _parse_ifconfig_ips(out: str) -> list:
+    """解析 macOS / BSD ifconfig 输出，跳过回环与 VPN / 虚拟网卡。"""
+    skip_ifaces = ("lo", "utun", "awdl", "llw", "bridge", "vmnet", "ap1", "gif", "stf", "anpi")
+    ips = []
+    current_iface = ""
+    for line in out.splitlines():
+        if line and not line[0].isspace() and ":" in line:
+            current_iface = line.split(":", 1)[0].strip()
+            continue
+        if current_iface.startswith(skip_ifaces):
+            continue
+        m = re.search(r"^\s*inet\s+(\d+\.\d+\.\d+\.\d+)\b", line)
+        if m and _is_rfc1918(m.group(1)):
+            ips.append(m.group(1))
+    return ips
+
+
+def _get_arp_hosts() -> list:
+    rc, out, _ = run_cmd(["arp", "-a"], timeout=4)
+    if rc != 0 or not out:
+        return []
+    hosts = []
+    for m in re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", out):
+        ip = m.group(1)
+        if _is_rfc1918(ip) and not ip.endswith(".255") and ip not in hosts:
+            hosts.append(ip)
+    return hosts
+
+
+def _tcp_port_open(host: str, port: int, timeout: float = 0.35) -> bool:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        return sock.connect_ex((host, port)) == 0
+    except Exception:
+        return False
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def _build_scan_candidates(own_ips: list, arp_hosts: list, subnets: list) -> list:
+    own = set(own_ips)
+    subnet_prefixes = {".".join(s.split(".")[:3]) for s in subnets}
+    cands = []
+    seen = set()
+
+    def add(ip: str, only_if_lan: bool = True) -> None:
+        if not ip or ip in own or ip in seen:
+            return
+        if only_if_lan and not _is_rfc1918(ip):
+            return
+        seen.add(ip)
+        cands.append(ip)
+
+    # 1. 优先探测 ARP 表中已有邻居（同网段）
+    for ip in arp_hosts:
+        if ".".join(ip.split(".")[:3]) in subnet_prefixes:
+            add(ip)
+    # 2. 常见网关地址
+    for sub in subnets:
+        prefix = ".".join(sub.split(".")[:3])
+        add(f"{prefix}.1")
+        add(f"{prefix}.254")
+    # 3. 对主网段做整段 /24 并发盲扫（最多 256 个地址，控制总耗时）
+    for sub in subnets:
+        prefix = ".".join(sub.split(".")[:3])
+        for last in range(1, 255):
+            if len(cands) >= 260:
+                break
+            add(f"{prefix}.{last}")
+        if len(cands) >= 260:
+            break
+    return cands
+
+
+def _capture_with_timeout(args: list, timeout: float) -> str:
+    try:
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+        )
+    except Exception:
+        return ""
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            out, _ = proc.communicate(timeout=1)
+        except Exception:
+            out = ""
+    return out or ""
+
+
+def _probe_mdns(timeout_budget: float = 2.8) -> dict:
+    """尽力探测无线调试 mDNS 服务（仅 macOS 用 dns-sd 轻量尝试，超时立即放弃）。"""
+    result = {"attempted": False, "services": [], "note": ""}
+    if platform.system() != "Darwin" or not shutil.which("dns-sd"):
+        result["note"] = "当前平台未启用 dns-sd 轻量探测（不影响 5555 端口盲扫）。"
+        return result
+    result["attempted"] = True
+    t0 = time.time()
+    out = _capture_with_timeout(["dns-sd", "-B", "_adb-tls-connect._tcp", "local."], timeout=1.4)
+    instances = []
+    for line in out.splitlines():
+        if " Add " not in line and not line.strip().startswith("Add"):
+            continue
+        parts = line.split()
+        if not parts:
+            continue
+        tail = parts[-1]
+        if tail.endswith("_adb-tls-connect._tcp") and tail not in instances:
+            instances.append(tail)
+    if instances:
+        remaining = max(0.6, timeout_budget - (time.time() - t0))
+        out2 = _capture_with_timeout(
+            ["dns-sd", "-L", instances[0], "_adb-tls-connect._tcp", "local."], timeout=min(1.3, remaining)
+        )
+        m = re.search(r"can be reached at\s+([^\s:]+):(\d+)", out2)
+        if m:
+            host, port = m.group(1).rstrip("."), m.group(2)
+            resolved = host
+            try:
+                resolved = socket.gethostbyname(host)
+            except Exception:
+                pass
+            result["services"].append({"instance": instances[0], "host": resolved, "port": int(port)})
+        else:
+            result["services"].append({"instance": instances[0], "host": "", "port": 0})
+    result["note"] = (
+        "已通过 dns-sd 发现无线调试服务，可优先用 adb pair / adb connect 直连。"
+        if result["services"]
+        else "dns-sd 轻量探测未发现无线调试广播（多数设备需在设置里打开「无线调试」才广播）。"
+    )
+    return result
+
+
+def cmd_discover(args) -> None:
+    t0 = time.time()
+    system = platform.system()
+    adb_bin = find_adb()
+    install_cmd = adb_install_command(system)
+
+    devices = []
+    adb_error = ""
+    if adb_bin:
+        devices, adb_error = _adb_list_devices(adb_bin)
+
+    own_ips, subnets = _get_lan_subnets()
+    arp_hosts = _get_arp_hosts()
+    candidates = _build_scan_candidates(own_ips, arp_hosts, subnets)
+
+    open_hosts = []
+    scan_note = ""
+    mdns_result = {"attempted": False, "services": [], "note": ""}
+
+    if candidates:
+        mdns_box = {}
+
+        def run_mdns() -> None:
+            mdns_box["res"] = _probe_mdns()
+
+        mdns_thread = threading.Thread(target=run_mdns, daemon=True)
+        mdns_thread.start()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+            futures = {pool.submit(_tcp_port_open, ip, 5555, 0.35): ip for ip in candidates}
+            for fut in concurrent.futures.as_completed(futures):
+                ip = futures[fut]
+                try:
+                    if fut.result():
+                        open_hosts.append(ip)
+                except Exception:
+                    pass
+        open_hosts.sort(key=lambda ip: tuple(int(x) for x in ip.split(".")))
+        mdns_thread.join(timeout=1.0)
+        if "res" in mdns_box:
+            mdns_result = mdns_box["res"]
+        elif mdns_thread.is_alive():
+            mdns_result = {"attempted": True, "services": [], "note": "mDNS 轻量探测超时已放弃，不阻塞主流程。"}
+    else:
+        scan_note = "未检测到 RFC1918 局域网地址（可能未连接路由器 Wi-Fi 或处于隔离网络）。"
+
+    auto_connects = []
+    usable = [d for d in devices if d.get("state") == "device"]
+    if adb_bin and not usable and open_hosts:
+        for host in open_hosts[:2]:
+            target = f"{host}:5555"
+            rc, out, err = run_cmd([adb_bin, "connect", target], timeout=2)
+            combined = f"{out} {err}".lower()
+            ok_conn = rc == 0 and "connected to" in combined and "unable" not in combined and "failed" not in combined
+            auto_connects.append({"target": target, "ok": ok_conn, "output": (out or err).strip()})
+        devices, _ = _adb_list_devices(adb_bin)
+        usable = [d for d in devices if d.get("state") == "device"]
+
+    if usable:
+        target = usable[0]["serial"]
+        next_action = {
+            "action": "probe",
+            "target": target,
+            "command": f"python3 tools/zhabaoctl.py probe --target {target} --json",
+            "message": f"已发现可直接使用的 ADB 设备 {target}，无需再问设备形态，直接执行 probe 探测硬件并进入安装流程。",
+        }
+    elif open_hosts:
+        target = f"{open_hosts[0]}:5555"
+        if not adb_bin:
+            next_action = {
+                "action": "install_adb_then_probe",
+                "install_command": install_cmd,
+                "command": f"adb connect {target} && python3 tools/zhabaoctl.py probe --target {target} --json",
+                "message": f"局域网扫到 {target} 开放 5555 端口但本机未装 adb。先执行 install_command 安装 adb，再 adb connect 并 probe。",
+            }
+        else:
+            next_action = {
+                "action": "adb_connect_then_probe",
+                "target": target,
+                "command": f"adb connect {target} && python3 tools/zhabaoctl.py probe --target {target} --json",
+                "message": f"扫到 5555 端口开放主机 {target}，但尚未通过 ADB 握手（可能需要在设备屏幕上点允许调试，或该端口并非安卓设备）。请先执行 command；若失败请查 docs/DEVICE_CONNECT_GUIDE.md 第 3 步。",
+            }
+    else:
+        if not adb_bin:
+            next_action = {
+                "action": "install_adb_and_read_guide",
+                "install_command": install_cmd,
+                "command": f"{install_cmd} && python3 tools/zhabaoctl.py discover --json",
+                "guide": "docs/DEVICE_CONNECT_GUIDE.md",
+                "section": "第 2 步：2 问分流决策树",
+                "message": "本机未安装 adb 且未发现可用设备。请先执行 install_command 安装 adb，同时按 docs/DEVICE_CONNECT_GUIDE.md 向用户问 2 个选择题（设备形态 / 是否同网段），锁死最快连机路线；若厂商锁死开不了 ADB，直接走免 ADB 退路。",
+            }
+        else:
+            next_action = {
+                "action": "read_connect_guide",
+                "guide": "docs/DEVICE_CONNECT_GUIDE.md",
+                "section": "第 2 步：2 问分流决策树",
+                "command": "python3 tools/zhabaoctl.py discover --json  # 用户开启 USB/无线调试后重跑",
+                "message": "未发现可直接使用的 ADB 设备。请立即打开 docs/DEVICE_CONNECT_GUIDE.md，按「第 1 步 2 个选择题」3 秒分流：有 USB 口/旧手机平板走 USB 直连；墙上嵌入式门禁走同网段无线 ADB；电视/盒子走 5555 盲扫；实在开不了 ADB 走免 ADB 网页下载退路。",
+            }
+
+    hints = []
+    if not adb_bin:
+        hints.append(f"未检测到 adb，可执行：{install_cmd}")
+    if adb_error:
+        hints.append(f"adb devices 异常：{adb_error}")
+    if scan_note:
+        hints.append(scan_note)
+    if usable:
+        hints.append(f"发现可用设备：{usable[0]['serial']}")
+    elif open_hosts:
+        hints.append(f"局域网 5555 端口开放：{', '.join(open_hosts[:5])}")
+    elif candidates:
+        hints.append(f"已盲扫 {len(candidates)} 个局域网地址，未发现 5555 开放主机。")
+
+    elapsed_ms = int((time.time() - t0) * 1000)
+    emit({
+        "ok": True,
+        "platform": system,
+        "elapsed_ms": elapsed_ms,
+        "adb": {
+            "installed": bool(adb_bin),
+            "path": adb_bin,
+            "install_command": "" if adb_bin else install_cmd,
+        },
+        "existing_devices": devices,
+        "lan_scan": {
+            "local_ips": own_ips,
+            "subnets": subnets,
+            "arp_hosts_count": len(arp_hosts),
+            "scanned_hosts": len(candidates),
+            "port": 5555,
+            "open_5555_hosts": open_hosts,
+            "auto_connect_attempts": auto_connects,
+            "note": scan_note,
+        },
+        "mdns": mdns_result,
+        "next_action": next_action,
+        "fix_hint": "；".join(hints) if hints else "未发现现成设备，请按 next_action 打开连机指南继续。",
+    })
 
 
 def cmd_doctor(args) -> None:
@@ -368,6 +783,10 @@ def main() -> None:
     p_doc = sub.add_parser("doctor", help="检测本机环境与 APK 状态")
     p_doc.add_argument("--json", action="store_true", help="输出 JSON（默认即为 JSON）")
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_disc = sub.add_parser("discover", help="自动寻机：检查 adb、USB 设备、局域网 5555 盲扫与 mDNS 无线调试")
+    p_disc.add_argument("--json", action="store_true", help="输出 JSON（默认即为 JSON，供 AI 机读）")
+    p_disc.set_defaults(func=cmd_discover)
 
     p_probe = sub.add_parser("probe", help="通过 ADB 探测目标安卓屏幕/门禁")
     p_probe.add_argument("--target", required=True, help="设备局域网 IP 或 ADB 序列号")

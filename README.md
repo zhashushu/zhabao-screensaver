@@ -15,6 +15,8 @@
 ```
 
 > **不想折腾电脑？** 旧手机 / 普通平板直接去 [Releases](https://github.com/zhashushu/zhabao-screensaver/releases/latest) 下载 `ZhaBaoScreenSaver.apk`（仅约 44 KB）安装，打开 App 即可用同一 Wi-Fi 下手机扫码配置。
+>
+> **连不上设备 / 开不了 ADB？** AI 先跑 `python3 tools/zhabaoctl.py discover --json` 自动盲扫同网段设备 → 按 [🔌 30 秒连机指南](./docs/DEVICE_CONNECT_GUIDE.md) 2 问分流（USB 直连 / 无线 ADB / 电视 5555 盲扫 / 免 ADB 网页下载退路）。
 
 <details>
 <summary><strong>📤 想分享给朋友 / 群友？直接复制这段</strong></summary>
@@ -76,6 +78,8 @@ GitHub：https://github.com/zhashushu/zhabao-screensaver
 
 ## 核心文档导航
 
+- [`docs/DEVICE_CONNECT_GUIDE.md`](./docs/DEVICE_CONNECT_GUIDE.md)：🔌 **30 秒连机指南**（`zhabaoctl discover` 自动盲扫 + 2 问分流决策树 + 免 ADB 终极退路 + 高频报错速查）。
+- [`docs/ADVANCED_AND_PITFALLS.md`](./docs/ADVANCED_AND_PITFALLS.md)：🚀 **进阶交互屏保与门铃防压屏血泪避坑录**（可交互按钮 / 多页轮播 / 侧边快捷控制卡 + 门铃被悬浮窗压住的三件套根治方案）。
 - [`AI_INSTALL.md`](./AI_INSTALL.md)：面向 AI（豆包 / WorkBuddy / Cursor 等）的防呆安装剧本（内置 L1–L4 自动分流、L1 水务自动抓取与 L2+ 燃气代劳剧本）。
 - [`WATER_ADAPTERS.md`](./WATER_ADAPTERS.md)：全国城市水务免登适配表（长沙首发实测）与社区 PR 贡献规范。
 - [`docs/NAS_AND_HA_GUIDE.md`](./docs/NAS_AND_HA_GUIDE.md)：NAS / Home Assistant 进阶接入、HA Docker 部署模板与实体自动发现指南。

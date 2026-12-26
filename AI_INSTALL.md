@@ -33,7 +33,30 @@ python3 tools/zhabaoctl.py doctor --json
 
 ---
 
-## 第 3 步：探测目标安卓屏幕（ADB 路线必跑）
+## 第 3 步：30 秒自动寻机 → 2 问分流连机 → 探测硬件
+
+### 3.1 先跑 `discover` 自动寻机（必跑，不问废话）
+
+```bash
+python3 tools/zhabaoctl.py discover --json
+```
+
+- 一条命令自动完成：检查本机 `adb`（缺则返回对应平台的 `install_command` 直接帮用户装）→ 读取已连接的 USB / 无线 ADB 设备 → 同网段并发盲扫 TCP `5555` → 尽力探测 mDNS 无线调试服务。
+- 若返回 `next_action.action == "probe"`：说明已扫到直接可用设备，**跳过 3.2**，直接执行 `next_action.command`。
+- 若 `adb.installed == false`：先执行 `adb.install_command`（macOS：`brew install android-platform-tools`；Windows：`winget install Google.PlatformTools`；Linux：`sudo apt install adb`），再重跑 `discover`。
+
+### 3.2 未扫到设备时：严格按 `docs/DEVICE_CONNECT_GUIDE.md` 2 问分流
+
+AI 一次问清 2 个选择题：① 设备形态（墙上嵌入式门禁/中控屏 vs 旧手机/旧平板 vs 电视/盒子）；② 有无 USB 口、是否与电脑同一路由器/Wi-Fi。然后锁死唯一最快路线：
+
+- **有 USB 口 / 旧手机平板**：USB 线直连优先（连点 7 次版本号开开发者选项 → USB 调试 → 点「始终允许」→ 连上后 `adb tcpip 5555` 一键转无线，免折腾配对码）。
+- **墙上嵌入式门禁屏**：同网段网线/Wi-Fi + 无线 ADB（先排除物业专网隔离；联网搜「品牌+型号+工程模式/开 ADB」；Android 11+ 用 `adb pair <ip:配对端口> <6位码>` + `adb connect`）。
+- **电视 / 盒子**：遥控器开 ADB 调试 + 同网段 `5555` 盲扫直连。
+- **免 ADB 终极退路（厂商锁死 / 10 分钟开不了 ADB 立刻切换）**：电脑/NAS 起 `python3 -m http.server 8000`，给用户局域网下载链接（可生成二维码），用面板浏览器直接下载安装 APK；或全屏打开 NAS 网页看板。别死磕 ADB。
+
+所有高频报错（`unauthorized`、`offline`、`Connection refused`、USB 没反应、无线调试通知误触）见 [`docs/DEVICE_CONNECT_GUIDE.md`](./docs/DEVICE_CONNECT_GUIDE.md) 第 3 步速查表。
+
+### 3.3 连上后再跑 `probe` 探测硬件
 
 ```bash
 python3 tools/zhabaoctl.py probe --target <设备IP或ADB序列号> --json
@@ -352,3 +375,16 @@ python3 tools/zhabaoctl.py verify --device-ip <设备局域网IP> --json
   1. **手机配网与状态地址**：`http://<设备局域网IP>:8899`（同一 Wi-Fi 浏览器打开）。
   2. **安全提示**：装完即可关闭门禁 ADB，重启后屏保自动恢复；如用到 HA 令牌，确认仅保存在设备与用户本地受控环境。
   3. **自定义扩展**：以后想加股票、快递、3D 打印机等任意卡片，让 AI 读取 `API_PROTOCOL.md` 即可接入。
+
+---
+
+## 本次核心避坑索引（部署进阶功能或门禁场景必读）
+
+| 场景 | 必读 / 必做 |
+|---|---|
+| 连不上设备、扫不到 5555、USB 没反应 | 按本文第 3 步 + [`docs/DEVICE_CONNECT_GUIDE.md`](./docs/DEVICE_CONNECT_GUIDE.md) 第 3 步速查表 |
+| 装交互屏保后**门铃呼叫 / 原厂来电被屏保压住看不到视频** | [`docs/ADVANCED_AND_PITFALLS.md`](./docs/ADVANCED_AND_PITFALLS.md) 避坑 1（客户端 fail-safe + 守护进程保活 + `saverPinned` 8 秒超时三件套） |
+| 门禁面板弹出「已连接到无线调试」怕家人误触断联 | 同文档避坑 2（通知抑制 / 装完关 ADB） |
+| 点屏保快捷按钮误跳回原厂主界面 | 同文档避坑 3（触摸分区拦截 + `saverPinned` 锁定配合） |
+| 想做交互按钮 / 多页轮播 / 侧边快捷控制卡 | 同文档「一、最新进阶功能范本」 |
+| 物业专网隔离、纯充电线、低内存面板后台保活 | 同文档避坑 4 |
